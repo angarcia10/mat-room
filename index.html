@@ -360,6 +360,12 @@
   .help-toc button { border:1px solid var(--line); background:var(--canvas); color:var(--ink); border-radius:999px; padding:5px 11px; font-size:12px; cursor:pointer; }
   .changelog li b { font-family:'Oswald',sans-serif; letter-spacing:.3px; }
 
+  /* ---- v1.6.1 labeled records ---- */
+  .idxbar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; background:var(--card); border:1px solid var(--line); border-left:4px solid var(--singlet); border-radius:9px; padding:10px 14px; font-size:13px; margin:0 0 12px; box-shadow:var(--shadow); }
+  .idxbar .ghost-btn { padding:7px 12px; }
+  .pfast { margin-top:14px; font-size:12px; color:var(--flag); background:var(--flag-bg); border-radius:8px; padding:9px 12px; line-height:1.45; }
+  .pfast a { color:inherit; font-weight:700; }
+
   /* ---- Missing weigh-in reminder ---- */
   .weigh.missing { border-color:var(--flag); box-shadow:0 0 0 2px color-mix(in srgb,var(--flag) 22%,transparent); }
   .delta.missing { color:var(--flag); }
@@ -559,6 +565,7 @@
         <button class="add-btn" id="addBtn">+ Add Wrestler</button>
       </div>
     </div>
+    <div class="idxbar hidden" id="idxBar"><span id="idxText">One-time update: label past attendance records so wrestler profiles load much faster and use far fewer Firebase reads.</span><button class="ghost-btn" id="idxBtn">Update records</button></div>
     <div class="missbar hidden" id="missBar"></div>
     <div class="roster" id="roster"></div>
   </div>
@@ -748,7 +755,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, collection, doc, setDoc, updateDoc, deleteDoc, getDocs, onSnapshot, deleteField }
+import { getFirestore, collection, collectionGroup, query, where, doc, setDoc, updateDoc, deleteDoc, getDocs, onSnapshot, deleteField }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ============================================================
@@ -776,7 +783,7 @@ const app = initializeApp(firebaseConfig);
    Shown in the footer; open copies compare against it to offer
    "New version available".
    ============================================================ */
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.6.1';
 
 /* ============================================================
    LINEUP FEATURES — set any of these to false to turn that
@@ -785,10 +792,10 @@ const APP_VERSION = '1.6';
 const LINEUP_FEATURES = {
   colorStatus:  true,  // green / amber / red edge showing weight vs. class
   trendArrows:  true,  // ↓ / ↑ weight change over the last 7 days
-  varsityFocus: false,  // bigger varsity column, compact JV and extras
+  varsityFocus: true,  // bigger varsity column, compact JV and extras
   filter:       true,  // "All / Open spots / Problems only" filter
   whoCanMake:   true,  // tap a class to see who could make that weight
-  quickMoves:   false,  // one-tap role and class buttons on each wrestler
+  quickMoves:   true,  // one-tap role and class buttons on each wrestler
   badges:       true,  // "No hydration test" and attendance-rate badges
   printCard:    true,  // printable one-page lineup card
   savedLineups: true   // save a lineup for a dual and view it later
@@ -843,7 +850,7 @@ if (NOT_CONFIGURED) {
   const app = initializeApp(firebaseConfig);
   const auth = getAuth(app);
   const fdb = getFirestore(app);
-  startApp(auth, fdb, { collection, doc, setDoc, updateDoc, deleteDoc, getDocs, onSnapshot, deleteField, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut }, COACH_EMAILS, WEIGHT_CLASSES);
+  startApp(auth, fdb, { collection, collectionGroup, query, where, doc, setDoc, updateDoc, deleteDoc, getDocs, onSnapshot, deleteField, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut }, COACH_EMAILS, WEIGHT_CLASSES);
 }
 
 function startApp(auth, fdb, fb, coachEmails, weightClasses){
@@ -1349,6 +1356,86 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     finally{ backingUp=false; btn.textContent=label; }
   }
 
+  // ---- Labeled attendance records (v1.6.1) ----
+  // Every attendance record also stores its own date and wrestler id, so a profile can ask
+  // Firebase for just one wrestler's records. attendance/{date} holds {taken} = "attendance was
+  // taken for the team that day", which the attendance rate needs.
+  const labeled=(d,wid,rec)=>({...rec, date:d, wid});
+  const dayDoc=d=>fb.doc(fdb,'attendance',d);
+  let takenMark={}, idxRunning=false, profileFastNote='';
+  function markTaken(d){
+    if(d!==selDate) return;
+    const any=Object.values(attendance).some(x=>x&&x.status);
+    if(takenMark[d]===any) return;
+    takenMark[d]=any;
+    fb.setDoc(dayDoc(d), {taken:any, date:d}, {merge:true}).catch(()=>{});
+  }
+  function dayRange(from,to){ const out=[]; for(let d=from; d<=to; d=addDays(d,1)) out.push(d); return out; }
+  // Add labels to any records in the range that don't have them yet, and set each day's marker.
+  async function labelRange(from, to, onProgress){
+    const dates=dayRange(from,to); let fixed=0;
+    for(let i=0;i<dates.length;i+=15){
+      const chunk=dates.slice(i,i+15), writes=[];
+      await Promise.all(chunk.map(d=>fb.getDocs(attCol(d)).then(snap=>{
+        if(!snap.docs.length) return;
+        let any=false;
+        snap.docs.forEach(x=>{ const v=x.data(); if(v.status) any=true; if(v.wid!==x.id || v.date!==d){ fixed++; writes.push(fb.setDoc(attDoc(d,x.id), {date:d, wid:x.id}, {merge:true})); } });
+        writes.push(fb.setDoc(dayDoc(d), {taken:any, date:d}, {merge:true}));
+      })));
+      await Promise.all(writes);
+      if(onProgress) onProgress(Math.min(i+15,dates.length), dates.length);
+    }
+    return fixed;
+  }
+  async function runIndexUpdate(){
+    if(!canEdit || idxRunning) return;
+    idxRunning=true; const btn=$('#idxBtn'); btn.disabled=true;
+    try{
+      const t=todayStr();
+      const fixed=await labelRange(addDays(t,-400), t, (n,tot)=>{ $('#idxText').textContent=`Updating past records… ${Math.round(n/tot*100)}%`; });
+      await fb.setDoc(settingsDoc(), {attIndexed:true, attIndexedAt:Date.now()}, {merge:true});
+      schedule.attIndexed=true;
+      try{ lsSetSafe('matroom-idx-check', t); }catch(e){}
+      $('#idxBar').classList.add('hidden');
+      banner(`Done. ${fixed} past records updated. Profiles now load the fast way.`);
+    } catch(e){ $('#idxText').textContent='The update stopped partway (connection?). Tap Update records to finish; it picks up where it left off.'; }
+    finally{ idxRunning=false; btn.disabled=false; }
+  }
+  // Once a day per device, quietly label the last week's records in case an older copy of the app saved some.
+  function lsSetSafe(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
+  function lsGetSafe(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
+  function dailyLabelCheck(){
+    if(!canEdit || !schedule.attIndexed) return;
+    const t=todayStr(); if(lsGetSafe('matroom-idx-check')===t) return;
+    lsSetSafe('matroom-idx-check', t);
+    labelRange(addDays(t,-7), t).catch(()=>{});
+  }
+  function renderIdxBar(){ const b=$('#idxBar'); if(b) b.classList.toggle('hidden', !canEdit || !!schedule.attIndexed); }
+  // Fast profile load: this wrestler's records plus the "attendance taken" day markers.
+  async function fetchWrestlerRecs(wid, dates){
+    if(!schedule.attIndexed) return null;
+    try{
+      const [mine, marks]=await Promise.all([
+        fb.getDocs(fb.query(fb.collectionGroup(fdb,'wrestlers'), fb.where('wid','==',wid))),
+        fb.getDocs(fb.collection(fdb,'attendance'))
+      ]);
+      const first=dates[dates.length-1], last=dates[0], recs=[], takenDays={};
+      marks.docs.forEach(x=>{ const v=x.data(); if(v.taken && x.id>=first && x.id<=last) takenDays[x.id]={_team:{status:'taken'}}; });
+      mine.docs.forEach(x=>{ const v=x.data(), d=v.date||x.ref.parent.parent.id; if(d<first||d>last) return;
+        if(v.status) (takenDays[d]=takenDays[d]||{})[wid]={status:v.status};
+        if(v.status||v.weight!=null) recs.push({date:d, status:v.status||null, weight:validW(v.weight)?v.weight:null}); });
+      profileFastNote='';
+      return {recs, takenDays};
+    } catch(e){
+      const link=(String(e&&e.message||'').match(/https:\/\/console\.firebase\.google\.com\S+/)||[])[0];
+      profileFastNote = e&&e.code==='permission-denied'
+        ? 'Profiles are using the slower method: the Firestore rules need the new “wrestlers” search rule (see the setup notes).'
+        : link ? `Profiles are using the slower method until Firebase builds a search index. <a href="${escapeHtml(link)}" target="_blank" rel="noopener">Create the index in Firebase</a> (one click, takes a few minutes).`
+        : 'Profiles are using the slower method (the fast search isn’t available yet).';
+      return null;
+    }
+  }
+
   // ---- Firestore path helpers ----
   const rosterCol = ()=> fb.collection(fdb,'roster');
   const attCol = (d)=> fb.collection(fdb,'attendance',d,'wrestlers');
@@ -1440,6 +1527,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
       const d=snap.exists()?snap.data():{};
       schedule={ practiceDays:Array.isArray(d.practiceDays)?d.practiceDays:[1,2,3,4,5], seasonStart:d.seasonStart||'', overrides:d.overrides||{} };
       kioskPinHash=d.kioskPinHash||''; renderPinState();
+      schedule.attIndexed=!!d.attIndexed; renderIdxBar(); dailyLabelCheck();
       schedule.lineupMode = d.lineupMode==='class' ? 'class' : 'weight';
       schedule.lineupAllowance = validW(d.lineupAllowance) ? d.lineupAllowance : 0;
       if(view==='lineup') renderLineup();
@@ -1488,7 +1576,8 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     if(!canEdit) return;
     const cur=attendance[wid]||{}; const next=cur.status===status?{...cur,status:null}:{...cur,status};
     attendance[wid]=next; updateRowStatus(wid); updateCounts();
-    fb.setDoc(attDoc(selDate,wid), next, {merge:false}).catch(()=>banner('Could not save — are you still signed in?',true));
+    fb.setDoc(attDoc(selDate,wid), labeled(selDate,wid,next), {merge:false}).catch(()=>banner('Could not save — are you still signed in?',true));
+    markTaken(selDate);
     if(next.status!=='absent' && next.status!=='excused' && (notes[wid]||{})[selDate]){
       const ni=document.querySelector('.row[data-id="'+wid+'"] [data-note]'); if(ni) ni.value='';
       setNote(wid,'',true);
@@ -1514,7 +1603,8 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     const cur=attendance[wid]||{}; const w=val===''?null:parseFloat(val);
     const next={...cur, weight:(w===null||isNaN(w))?null:w}; attendance[wid]=next;
     clearTimeout(weightTimers[wid]);
-    weightTimers[wid]=setTimeout(()=>{ fb.setDoc(attDoc(selDate,wid), next).catch(()=>banner('Could not save weigh-in.',true)); },500);
+    const d=selDate; // capture now, so switching dates before the save can't move the weigh-in
+    weightTimers[wid]=setTimeout(()=>{ fb.setDoc(attDoc(d,wid), labeled(d,wid,next)).catch(()=>banner('Could not save weigh-in.',true)); },500);
     updateDelta(wid); updateCounts();
   }
   function addWrestler(name,wclass){ if(!canEdit) return; const ref=fb.doc(rosterCol()); fb.setDoc(ref,{name,wclass:wclass||'',created:Date.now()}).catch(()=>banner('Could not add wrestler.',true)); }
@@ -1724,11 +1814,13 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     const myToken=++profileToken;
     body.innerHTML=`<div class="profile-loading">Loading season stats…</div>`;
 
-    // Scan the season for this wrestler's records.
     const dates=[]; for(let i=0;i<SEASON_SCAN_DAYS;i++) dates.push(addDays(todayStr(),-i));
     const recs=[]; // {date, status, weight}
     const takenDays={}; // date -> {wid:{status}} (only whether anyone was marked matters)
-    await Promise.all(dates.map(dstr=>
+    // Fast way: just this wrestler's labeled records (about 60 reads). Falls back to the season scan.
+    const fast=await fetchWrestlerRecs(wid, dates);
+    if(fast){ recs.push(...fast.recs); Object.assign(takenDays, fast.takenDays); }
+    else await Promise.all(dates.map(dstr=>
       fb.getDocs(attCol(dstr)).then(snap=>{
         snap.docs.forEach(doc=>{
           const d=doc.data();
@@ -1757,6 +1849,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     const netW=(startW!=null&&curW!=null)?+(curW-startW).toFixed(1):null;
 
     const fmtW=v=>v==null?'—':v;
+    const fastNote = (!fast && canEdit && schedule.attIndexed && profileFastNote) ? `<div class="pfast">${profileFastNote}</div>` : '';
     const netTxt = netW==null?'—':((netW>0?'+':'')+netW+' lb');
     const netCls = netW==null?'':(netW>0?'a':(netW<0?'p':''));
 
@@ -1873,7 +1966,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
       html+=`<div class="pchart-cap" style="margin-top:14px">No attendance recorded for this wrestler yet. Stats will fill in as you track practices.</div>`;
     }
 
-    body.innerHTML=html;
+    body.innerHTML=html+fastNote;
     if(canEdit) wireHydro(wid);
 
     // Wire the profile editor
@@ -2101,8 +2194,8 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     const next={...cur, status:'present', weight:wt};
     $('#kSubmit').disabled=true;
     try{
-      await fb.setDoc(attDoc(d,id), next);
-      attendance[id]=next;
+      await fb.setDoc(attDoc(d,id), labeled(d,id,next));
+      attendance[id]=next; markTaken(d);
       if((notes[id]||{})[d]) setNote(id,'',true); // they showed up: drop any absence reason
     } catch(e){ $('#kErr').textContent='Couldn’t save. Ask a coach for help.'; $('#kSubmit').disabled=false; return; }
     const r=roster.find(x=>x.id===id);
@@ -2256,6 +2349,8 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
   setTimeout(checkForUpdate, 4000);
   setInterval(checkForUpdate, 30*60*1000);
   document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') checkForUpdate(); });
+
+  $('#idxBtn').onclick=runIndexUpdate;
 
   // Wrestler Mode wiring
   $('#kioskBtn').onclick=()=>enterKiosk();
