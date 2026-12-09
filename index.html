@@ -360,6 +360,15 @@
   .help-toc button { border:1px solid var(--line); background:var(--canvas); color:var(--ink); border-radius:999px; padding:5px 11px; font-size:12px; cursor:pointer; }
   .changelog li b { font-family:'Oswald',sans-serif; letter-spacing:.3px; }
 
+  /* ---- v1.11 wrestler logins ---- */
+  body.me-mode #app, body.me-mode #gate, body.me-mode #dateNav { display:none !important; }
+  body.me-mode #profileScrim.open { position:static; display:block; background:none; padding:22px 16px 60px; z-index:auto; }
+  body.me-mode #profileScrim .profile-modal { max-width:760px; margin:0 auto; max-height:none; overflow:visible; box-shadow:var(--shadow); border:1px solid var(--line); }
+  body.me-mode #profileScrim .profile-body { overflow:visible; }
+  body.me-mode #profileClose { display:none; }
+  .me-note { background:var(--canvas); border:1px solid var(--line); border-radius:9px; padding:9px 13px; font-size:12.5px; color:var(--ink-soft); margin-bottom:18px; }
+  .login-tag { display:inline-block; font-size:11px; font-weight:600; padding:1px 7px; border-radius:5px; background:color-mix(in srgb,var(--present) 14%,var(--card)); color:var(--present); }
+
   /* ---- v1.9 tournaments + seasons ---- */
   .res-switch { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 14px; }
   .res-switch .seg { display:inline-flex; border:1px solid var(--line); border-radius:9px; overflow:hidden; background:var(--card); }
@@ -938,7 +947,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, collection, collectionGroup, query, where, doc, setDoc, updateDoc, deleteDoc, getDocs, onSnapshot, deleteField }
+import { getFirestore, collection, collectionGroup, query, where, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, onSnapshot, deleteField }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ============================================================
@@ -966,7 +975,10 @@ const app = initializeApp(firebaseConfig);
    Shown in the footer; open copies compare against it to offer
    "New version available".
    ============================================================ */
-const APP_VERSION = '1.9';
+const APP_VERSION = '1.11';
+/* Wrestler logins: a wrestler signs in with Google and sees only their own profile, read-only.
+   Coaches link an email under Edit profile. Set to false to turn off. */
+const WRESTLER_LOGINS_ENABLED = true;
 
 /* Dual results: set to false to hide the Results tab, the "Start a dual"
    button, and the Record section in profiles. Saved results are kept. */
@@ -1043,7 +1055,7 @@ if (NOT_CONFIGURED) {
   const app = initializeApp(firebaseConfig);
   const auth = getAuth(app);
   const fdb = getFirestore(app);
-  startApp(auth, fdb, { collection, collectionGroup, query, where, doc, setDoc, updateDoc, deleteDoc, getDocs, onSnapshot, deleteField, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut }, COACH_EMAILS, WEIGHT_CLASSES);
+  startApp(auth, fdb, { collection, collectionGroup, query, where, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, onSnapshot, deleteField, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut }, COACH_EMAILS, WEIGHT_CLASSES);
 }
 
 function startApp(auth, fdb, fb, coachEmails, weightClasses){
@@ -1072,7 +1084,11 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
   const LINEUP_SCAN_DAYS=30, LINEUP_STALE_DAYS=14, MAX_EXTRAS=8;
   const LINEUP_NEAR_LB=3, LINEUP_REACH_LB=5, LINEUP_UP_LB=10; // amber band, "who can make it" reach, how far under counts as moving up
   let luHist={}, luDays={}, luLoaded=false, luLoading=false, luToken=0, luEditId=null, luFilter='all', whoCls=null, savedLineups=[];
-  let hydro={}; // coach-only hydration test per wrestler (privateNotes/{id}.hydration)
+  let hydro={}; // hydration test per wrestler: hydration/{wid} (older copies in privateNotes/{wid}.hydration are moved there)
+  let hydNew={}, hydLegacy={}, hydLoaded=false, notesLoaded=false, unsubHyd=null;
+  let pinCoach='', pinLegacy='', unsubKiosk=null;
+  let accounts={}, unsubAccounts=null;   // coach view: email -> wid
+  let meMode=false, meWid=null;
 
   function todayStr(){ const d=new Date(); const off=d.getTimezoneOffset(); return new Date(d-off*60000).toISOString().slice(0,10); }
   function initials(n){ return n.trim().split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase(); }
@@ -1510,6 +1526,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     return h;
   }
   function wireRecord(){
+    if(meMode) return;
     document.querySelectorAll('#pRecord [data-rd]').forEach(el=>el.onclick=()=>{ const id=el.dataset.rd; closeProfile(); resMode='duals'; tOpen=null; resOpen=id; setView('results'); });
     document.querySelectorAll('#pRecord [data-rt]').forEach(el=>el.onclick=()=>{ const id=el.dataset.rt; closeProfile(); resMode='tourn'; resOpen=null; tOpen=id; if(tourns[id]) resSeason=seasonKey(tourns[id].date); setView('results'); });
   }
@@ -2302,6 +2319,10 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
       <li><b>Start a tournament</b> on the Lineup tab fills the entry list from lineup roles (Varsity, JV, Extras) so you can enter matches live: tap <b>Matches</b> on a wrestler, then <b>+ Add match</b>. Importing the results file later fills these same entrants.</li>
       <li>Placement is filled in when the file has placement matches (like “3rd Place Match”). Round-robin pools show records only. You can always set a place by hand.</li>
       <li>Varsity matches count toward a wrestler’s varsity record; JV and Extras toward JV. Profiles show one season record with a duals/tournaments breakdown.</li></ul>`],
+    ['logins','Wrestler logins', `<ul><li>Open a wrestler’s profile, tap <b>Edit profile</b>, and enter their Google email (school account or Gmail) under <b>Wrestler login</b>. Save.</li>
+      <li>The wrestler opens the site, taps <b>Sign in with Google</b>, and sees only their own profile: attendance, weigh-ins, weight trend, hydration and minimum weight, and their record. They can’t change anything or see other wrestlers.</li>
+      <li>To remove access, clear the email and save. Removing a wrestler from the roster removes their login too.</li>
+      <li>Absence reasons and lineups stay coach-only.</li></ul>`],
     ['profiles','Profiles & hydration tests', `<ul><li>In a profile, tap <b>Edit profile</b> to change name, class, grade, and contact info.</li>
       <li>Record a hydration test (specific gravity, weight, body fat %) to calculate minimum weight and lowest eligible class. If your state gives an official minimum, enter it to override the calculation.</li></ul>`],
     ['schedule','Schedule & attendance rate', `<ul><li><b>Schedule</b> sets practice days and the season start. Cancel or add a single date from the Daily tab.</li>
@@ -2349,6 +2370,8 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
         roster:rosterSnap.docs.map(x=>({id:x.id, ...x.data()})),
         attendance:attendanceOut,
         privateNotes:Object.fromEntries(notesSnap.docs.map(x=>[x.id, x.data()])),
+        hydration: await fb.getDocs(fb.collection(fdb,'hydration')).then(sn=>Object.fromEntries(sn.docs.map(x=>[x.id, x.data()]))).catch(()=>({})),
+        wrestlerLogins: WRESTLER_LOGINS_ENABLED ? Object.fromEntries(Object.entries(accounts)) : {},
         duals: DUALS_ENABLED ? await fb.getDocs(fb.collection(fdb,'duals')).then(sn=>sn.docs.map(x=>({id:x.id, ...x.data()}))).catch(()=>[]) : [],
         tournaments: TOURNAMENTS_ENABLED ? await fb.getDocs(fb.collection(fdb,'tournaments')).then(sn=>sn.docs.map(x=>({id:x.id, ...x.data()}))).catch(()=>[]) : [],
         settings:settingsOut
@@ -2448,17 +2471,47 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
   const attDoc = (d,wid)=> fb.doc(fdb,'attendance',d,'wrestlers',wid);
   const settingsDoc = ()=> fb.doc(fdb,'settings','team');
   const noteDoc = (wid)=> fb.doc(fdb,'privateNotes',wid);
+  const hydDoc = (wid)=> fb.doc(fdb,'hydration',wid);
+  const kioskDoc = ()=> fb.doc(fdb,'coachSettings','kiosk');
+  const acctDoc = (email)=> fb.doc(fdb,'wrestlerAccounts',email);
+  const normEmail = e=>String(e||'').trim().toLowerCase();
+  const loginsFor = wid=>Object.keys(accounts).filter(e=>accounts[e]===wid);
+  // Pick the newer of the two hydration copies for each wrestler; move legacy copies once both lists have loaded.
+  function rebuildHydro(){
+    hydro={};
+    new Set([...Object.keys(hydNew),...Object.keys(hydLegacy)]).forEach(id=>{
+      const a=hydNew[id], b=hydLegacy[id];
+      hydro[id] = !a ? b : !b ? a : ((b.updated||0)>(a.updated||0) ? b : a);
+    });
+    if(canEdit && hydLoaded && notesLoaded) Object.keys(hydLegacy).forEach(id=>{
+      const leg=hydLegacy[id], cur=hydNew[id];
+      const write = (!cur || (leg.updated||0)>(cur.updated||0)) ? fb.setDoc(hydDoc(id), leg) : Promise.resolve();
+      write.then(()=>fb.setDoc(noteDoc(id), {hydration:fb.deleteField()}, {merge:true})).catch(()=>{});
+      delete hydLegacy[id];
+    });
+  }
+  function refreshPin(){ kioskPinHash=pinCoach||pinLegacy||''; renderPinState(); }
 
   // ---- Auth ----
   // Coaches only: nothing is read from Firestore until a listed coach is signed in.
   let started=false;
-  fb.onAuthStateChanged(auth, u=>{
+  fb.onAuthStateChanged(auth, async u=>{
     user=u;
     const email=(u&&u.email||'').toLowerCase();
     const isCoach = !!u && COACHES.includes(email);
     canEdit = isCoach;
+    if(meMode) exitMe();
     renderAuthBox(isCoach);
-    if(!isCoach){ stop(); renderGate(); return; }
+    if(!isCoach){
+      stop();
+      if(u && WRESTLER_LOGINS_ENABLED){
+        renderGate('checking');
+        const handled=await tryWrestler(email);
+        if(user!==u) return;            // signed out or switched while loading
+        if(handled) return;
+      }
+      renderGate(); return;
+    }
     $('#gate').classList.add('hidden');
     $('#app').classList.remove('hidden');
     $('#dateNav').classList.remove('hidden');
@@ -2473,24 +2526,26 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     if(profileOpenId) renderProfile(profileOpenId); // refresh edit controls if open
   });
   const LOCK_SVG='<svg class="lockico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
-  function renderGate(){
+  function renderGate(state, msg){
     $('#app').classList.add('hidden'); $('#dateNav').classList.add('hidden'); $('#gate').classList.remove('hidden');
     const c=$('#gateCard');
+    if(state==='checking'){ c.innerHTML=`<p>Loading…</p>`; return; }
+    if(state==='msg'){ c.innerHTML=`${LOCK_SVG}<h2>Almost there</h2><p>${msg}</p><button class="gate-btn alt" id="gateOut">Sign out</button>`; $('#gateOut').onclick=()=>fb.signOut(auth); return; }
     if(user){
-      c.innerHTML=`${LOCK_SVG}<h2>Not authorized</h2><p>You’re signed in as <span class="who">${escapeHtml(user.email)}</span>, which isn’t on the coach list. Ask a coach to add this email, or sign in with a different account.</p><button class="gate-btn alt" id="gateOut">Sign out</button>`;
+      c.innerHTML=`${LOCK_SVG}<h2>Not authorized</h2><p>You’re signed in as <span class="who">${escapeHtml(user.email)}</span>, which isn’t on the coach list${WRESTLER_LOGINS_ENABLED?' or linked to a wrestler':''}. ${WRESTLER_LOGINS_ENABLED?'Wrestlers: ask your coach to link this email to your profile.':'Ask a coach to add this email,'} Or sign in with a different account.</p><button class="gate-btn alt" id="gateOut">Sign out</button>`;
       $('#gateOut').onclick=()=>fb.signOut(auth);
     } else {
-      c.innerHTML=`${LOCK_SVG}<h2>Coaches only</h2><p>Sign in with your coach Google account to view attendance and weigh-ins.</p><button class="gate-btn" id="gateIn">Coach sign in</button><div class="gate-foot">Mat Room v${APP_VERSION}${IS_BETA?' beta':''} · <button class="linkbtn" id="gateHelp">How to install &amp; use</button></div>`;
+      c.innerHTML=`${LOCK_SVG}<h2>Sign in</h2><p>${WRESTLER_LOGINS_ENABLED?'Coaches and wrestlers: sign in with your Google account. Wrestlers see their own profile.':'Sign in with your coach Google account to view attendance and weigh-ins.'}</p><button class="gate-btn" id="gateIn">Sign in with Google</button><div class="gate-foot">Mat Room v${APP_VERSION}${IS_BETA?' beta':''}</div>`;
       $('#gateIn').onclick=openLogin;
-      $('#gateHelp').onclick=()=>openHelp('install');
     }
   }
   // Tear down every listener and wipe data from memory and the page.
   function stop(){
     if(!started) return;
     started=false;
-    [unsubRoster, unsubAtt, unsubSettings, unsubNotes, unsubDuals].forEach(u=>{ if(u) u(); });
-    unsubRoster=unsubAtt=unsubSettings=unsubNotes=unsubDuals=null; duals={}; resOpen=null;
+    [unsubRoster, unsubAtt, unsubSettings, unsubNotes, unsubDuals, unsubHyd, unsubKiosk, unsubAccounts].forEach(u=>{ if(u) u(); });
+    unsubRoster=unsubAtt=unsubSettings=unsubNotes=unsubDuals=unsubHyd=unsubKiosk=unsubAccounts=null;
+    hydNew={}; hydLegacy={}; hydLoaded=false; notesLoaded=false; pinCoach=''; pinLegacy=''; accounts={}; duals={}; resOpen=null;
     if(unsubTourns) unsubTourns(); unsubTourns=null; tourns={}; tOpen=null; Object.values(tTimers).forEach(clearTimeout); tTimers={}; tExpand={}; Object.values(resTimers).forEach(clearTimeout); resTimers={};
     if(unsubWeek){ unsubWeek.forEach(u=>u()); unsubWeek=null; }
     roster=[]; attendance={}; weekData={}; prevWeights={}; notes={}; hydro={}; luHist={}; luDays={}; luLoaded=false; luLoading=false; luToken++;
@@ -2502,17 +2557,91 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
   }
   function renderAuthBox(isCoach){
     const box=$('#authBox');
-    if(user && !isCoach){ box.innerHTML=''; return; }
+    if(user && !isCoach && !meMode){ box.innerHTML=''; return; }
     if(user){
-      const tag = isCoach ? '' : ' (view only)';
+      const tag = isCoach ? '' : ' (wrestler)';
       box.innerHTML = `<span class="who">${escapeHtml(user.email)}${tag}</span><button class="auth-btn" id="signout">Sign out</button>`;
       $('#signout').onclick=()=>fb.signOut(auth);
     } else {
       box.innerHTML = '';
     }
   }
+  // ---- Wrestler view (v1.11) ----
+  // Reads only what the Firestore rules allow a linked wrestler: their link, their roster entry,
+  // their labeled attendance records, the day markers, the schedule, their hydration test, and results.
+  async function tryWrestler(email){
+    let link;
+    try{ const snap=await fb.getDoc(acctDoc(email)); if(!snap.exists()) return false; link=snap.data(); }
+    catch(e){ return false; }
+    if(!link || !link.wid) return false;
+    try{
+      const [rs, st, hy, du, tn]=await Promise.all([
+        fb.getDoc(fb.doc(fdb,'roster',link.wid)),
+        fb.getDoc(settingsDoc()).catch(()=>null),
+        fb.getDoc(hydDoc(link.wid)).catch(()=>null),
+        DUALS_ENABLED ? fb.getDocs(fb.collection(fdb,'duals')).catch(()=>null) : null,
+        TOURNAMENTS_ENABLED ? fb.getDocs(fb.collection(fdb,'tournaments')).catch(()=>null) : null
+      ]);
+      if(!rs.exists()){ renderGate('msg','Your login is linked, but your profile wasn’t found. Ask your coach to check it.'); return true; }
+      const d=st&&st.exists()?st.data():{};
+      schedule={ practiceDays:Array.isArray(d.practiceDays)?d.practiceDays:[1,2,3,4,5], seasonStart:d.seasonStart||'', overrides:d.overrides||{}, attIndexed:true };
+      roster=[{id:link.wid, ...rs.data()}];
+      hydro = hy&&hy.exists() ? {[link.wid]:hy.data()} : {};
+      duals={}; if(du) du.docs.forEach(x=>duals[x.id]={id:x.id,...x.data()});
+      tourns={}; if(tn) tn.docs.forEach(x=>tourns[x.id]={id:x.id,...x.data()});
+    } catch(e){
+      renderGate('msg', e&&e.code==='permission-denied' ? 'Your login is linked, but the app’s security settings haven’t been updated for wrestler logins yet. Let your coach know.' : 'Your profile couldn’t load. Check your connection and tap ↻ to try again.');
+      return true;
+    }
+    meMode=true; meWid=link.wid;
+    document.body.classList.add('me-mode');
+    renderAuthBox(false);
+    openProfile(meWid);
+    return true;
+  }
+  function exitMe(){
+    meMode=false; meWid=null; profileOpenId=null; profileToken++; $('#profileScrim').classList.remove('open');
+    document.body.classList.remove('me-mode');
+    if(profileOpenId) closeProfile();
+    roster=[]; duals={}; tourns={}; hydro={};
+  }
+  function hydroReadOnly(w, lastWi){
+    const h=hydro[w.id]||null, hs=hydroSummary(h);
+    let out=`<div class="psection-title">Hydration test &amp; minimum weight</div><div class="hydro">`;
+    if(!h) return out+`<div>No hydration test recorded yet.</div></div>`;
+    const usgTxt = validW(h.usg) ? `USG ${h.usg.toFixed(3)} <span class="${hs.passed?'pass':'fail'}">${hs.passed?'pass':'fail'}</span>` : '';
+    out+=`<div>Tested ${h.date?medDate(h.date):''}${usgTxt?': '+usgTxt:''}.</div>`;
+    if(hs.passed===false) out+=`<div class="hbad">Hydration not passed yet, so no minimum weight is set. Talk to your coach about a retest.</div>`;
+    else if(hs.min!=null){
+      const cur=lastWi?lastWi.weight:null, margin=cur!=null?r1(cur-hs.min):null;
+      out+=`<div class="wm-stats" style="margin-top:12px">
+        <div><div class="pn">${hs.min}</div><div class="pl">Min weight</div></div>
+        <div><div class="pn">${hs.lowest??'—'}</div><div class="pl">Lowest class</div></div>
+        <div><div class="pn" style="color:${margin!=null&&margin<0?'var(--absent)':'inherit'}">${margin==null?'—':Math.abs(margin)+' lb'}</div><div class="pl">${margin!=null&&margin<0?'Below min':'Above min'}</div></div></div>`;
+    }
+    return out+`</div>`;
+  }
+  // Coach: link or change a wrestler's login email.
+  async function saveLogin(wid, name, raw){
+    const email=normEmail(raw), old=loginsFor(wid);
+    if(email===(old[0]||'') && old.length<=1) return true;
+    if(email){
+      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ banner('That login email doesn’t look right.', true); return false; }
+      if(COACHES.includes(email)){ banner('That email is on the coach list, so it can’t be a wrestler login.', true); return false; }
+      const other=accounts[email];
+      if(other && other!==wid){ const ow=roster.find(r=>r.id===other); if(!confirm(`${email} is linked to ${ow?ow.name:'another wrestler'}. Move it to ${name}?`)) return false; }
+    }
+    try{
+      for(const e of old){ if(e!==email){ await fb.deleteDoc(acctDoc(e)); delete accounts[e]; } }
+      if(email){ await fb.setDoc(acctDoc(email), {wid, name, linkedBy:user&&user.email, linkedAt:Date.now()}); accounts[email]=wid; }
+      return true;
+    } catch(e){ banner(e&&e.code==='permission-denied'?'Could not save the login: publish the updated Firestore rules (wrestlerAccounts) first.':'Could not save the login email.', true); return false; }
+  }
+
   async function openLogin(){
     const provider = new fb.GoogleAuthProvider();
+    // Always show Google's account picker, so a device that last used another account can switch.
+    try{ provider.setCustomParameters({prompt:'select_account'}); }catch(e){}
     try{ await fb.signInWithPopup(auth, provider); }
     catch(e){
       if(e.code==='auth/popup-closed-by-user'||e.code==='auth/cancelled-popup-request') return;
@@ -2525,6 +2654,11 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
   function start(){
     $('#syncText').textContent='Connected';
     watchDuals(); watchTourns();
+    unsubKiosk = fb.onSnapshot(kioskDoc(), snap=>{ pinCoach=(snap.exists()&&snap.data().pinHash)||''; refreshPin(); }, ()=>{});
+    if(WRESTLER_LOGINS_ENABLED) unsubAccounts = fb.onSnapshot(fb.collection(fdb,'wrestlerAccounts'), snap=>{
+      accounts={}; snap.docs.forEach(x=>{ const v=x.data(); if(v&&v.wid) accounts[x.id]=v.wid; });
+      if(profileOpenId && !meMode){ const el=$('#pfLogin'); if(el && document.activeElement!==el) el.value=loginsFor(profileOpenId)[0]||''; }
+    }, ()=>{});
     unsubRoster = fb.onSnapshot(rosterCol(), snap=>{
       roster = snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.name||'').localeCompare(b.name||''));
       if(view==='day') renderDaily(); else if(view==='week') renderWeek(); else if(view==='results') renderResultsSafe(); else renderLineup();
@@ -2534,7 +2668,10 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     unsubSettings = fb.onSnapshot(settingsDoc(), snap=>{
       const d=snap.exists()?snap.data():{};
       schedule={ practiceDays:Array.isArray(d.practiceDays)?d.practiceDays:[1,2,3,4,5], seasonStart:d.seasonStart||'', overrides:d.overrides||{} };
-      kioskPinHash=d.kioskPinHash||''; renderPinState();
+      // The PIN lives in coach-only coachSettings/kiosk; move any copy left in this shared doc.
+      pinLegacy=d.kioskPinHash||''; refreshPin();
+      if(pinLegacy && canEdit) fb.setDoc(kioskDoc(), {pinHash:pinLegacy}, {merge:true})
+        .then(()=>fb.setDoc(settingsDoc(), {kioskPinHash:fb.deleteField()}, {merge:true})).catch(()=>{});
       schedule.attIndexed=!!d.attIndexed; renderIdxBar(); dailyLabelCheck();
       schedule.lineupMode = d.lineupMode==='class' ? 'class' : 'weight';
       schedule.lineupAllowance = validW(d.lineupAllowance) ? d.lineupAllowance : 0;
@@ -2547,11 +2684,17 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
   }
   function watchNotes(){
     if(unsubNotes){ unsubNotes(); unsubNotes=null; }
-    notes={}; hydro={};
+    if(unsubHyd){ unsubHyd(); unsubHyd=null; }
+    notes={}; hydro={}; hydNew={}; hydLegacy={}; hydLoaded=false; notesLoaded=false;
     if(!canEdit){ patchNotes(); updateDeltas(); return; }
+    unsubHyd = fb.onSnapshot(fb.collection(fdb,'hydration'), snap=>{
+      hydNew={}; snap.docs.forEach(d=>hydNew[d.id]=d.data()); hydLoaded=true; rebuildHydro();
+      updateDeltas(); if(view==='lineup') renderLineup();
+    }, err=>{ banner('Hydration tests can’t load: publish the updated Firestore rules (hydration).', true); });
     unsubNotes = fb.onSnapshot(fb.collection(fdb,'privateNotes'), snap=>{
-      notes={}; hydro={};
-      snap.docs.forEach(d=>{ const x=d.data(); notes[d.id]=x.notes||{}; if(x.hydration) hydro[d.id]=x.hydration; });
+      notes={}; hydLegacy={}; notesLoaded=true;
+      snap.docs.forEach(d=>{ const x=d.data(); notes[d.id]=x.notes||{}; if(x.hydration) hydLegacy[d.id]=x.hydration; });
+      rebuildHydro();
       patchNotes(); updateDeltas(); if(view==='week') renderWeek(); if(view==='lineup') renderLineup();
     }, err=>{ banner('Absence reasons can\u2019t load yet. Publish the updated Firestore rules (privateNotes) in the Firebase console.', true); });
   }
@@ -2616,7 +2759,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     updateDelta(wid); updateCounts();
   }
   function addWrestler(name,wclass){ if(!canEdit) return; const ref=fb.doc(rosterCol()); fb.setDoc(ref,{name,wclass:wclass||'',created:Date.now()}).catch(()=>banner('Could not add wrestler.',true)); }
-  function removeWrestler(wid,name){ if(!canEdit) return; if(!confirm('Remove '+name+' from the roster? Past records stay saved.')) return; fb.deleteDoc(fb.doc(fdb,'roster',wid)).catch(()=>banner('Could not remove wrestler.',true)); }
+  function removeWrestler(wid,name){ if(!canEdit) return; if(!confirm('Remove '+name+' from the roster? Past records stay saved.')) return; fb.deleteDoc(fb.doc(fdb,'roster',wid)).then(()=>Promise.all(loginsFor(wid).map(e=>fb.deleteDoc(acctDoc(e))))).catch(()=>banner('Could not remove wrestler.',true)); }
   function updateProfile(wid, fields){
     if(!canEdit) return Promise.reject();
     return fb.updateDoc(fb.doc(fdb,'roster',wid), fields);
@@ -2814,7 +2957,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     $('#profileScrim').classList.add('open');
     renderProfile(wid);
   }
-  function closeProfile(){ profileOpenId=null; profileToken++; $('#profileScrim').classList.remove('open'); }
+  function closeProfile(){ if(meMode && user) return; profileOpenId=null; profileToken++; $('#profileScrim').classList.remove('open'); }
 
   async function renderProfile(wid){
     const w=roster.find(r=>r.id===wid); if(!w) return;
@@ -2828,7 +2971,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     // Fast way: just this wrestler's labeled records (about 60 reads). Falls back to the season scan.
     const fast=await fetchWrestlerRecs(wid, dates);
     if(fast){ recs.push(...fast.recs); Object.assign(takenDays, fast.takenDays); }
-    else await Promise.all(dates.map(dstr=>
+    else if(!meMode) await Promise.all(dates.map(dstr=>
       fb.getDocs(attCol(dstr)).then(snap=>{
         snap.docs.forEach(doc=>{
           const d=doc.data();
@@ -2857,11 +3000,12 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     const netW=(startW!=null&&curW!=null)?+(curW-startW).toFixed(1):null;
 
     const fmtW=v=>v==null?'—':v;
-    const fastNote = (!fast && canEdit && schedule.attIndexed && profileFastNote) ? `<div class="pfast">${profileFastNote}</div>` : '';
+    const fastNote = (!fast && canEdit && schedule.attIndexed && profileFastNote) ? `<div class="pfast">${profileFastNote}</div>`
+      : (!fast && meMode) ? `<div class="pfast">Your attendance and weigh-ins couldn’t load right now. Tap ↻ to try again, or let your coach know.</div>` : '';
     const netTxt = netW==null?'—':((netW>0?'+':'')+netW+' lb');
     const netCls = netW==null?'':(netW>0?'a':(netW<0?'p':''));
 
-    let html='';
+    let html = meMode ? `<div class="me-note">Your Mat Room profile. View only: your coaches keep it up to date.</div>` : '';
 
     // Profile details + coach editor
     const det=[];
@@ -2869,6 +3013,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
       const ph=w.parentPhone?` <a href="tel:${escapeHtml(String(w.parentPhone).replace(/[^0-9+]/g,''))}">${escapeHtml(w.parentPhone)}</a>`:'';
       det.push(`<span>Parent/guardian: <b>${escapeHtml(w.parentName||'')}</b>${ph}</span>`);
     }
+    if(canEdit && WRESTLER_LOGINS_ENABLED){ const lg=loginsFor(w.id); if(lg.length) det.push(`<span>Login: <span class="login-tag">${escapeHtml(lg.join(', '))}</span></span>`); }
     if(w.phone) det.push(`<span>Wrestler phone: <a href="tel:${escapeHtml(String(w.phone).replace(/[^0-9+]/g,''))}">${escapeHtml(w.phone)}</a></span>`);
     if(det.length) html+=`<div class="pdetails">${det.join('')}</div>`;
     if(canEdit){
@@ -2888,6 +3033,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
           <div class="field"><label for="pfPhone">Wrestler phone</label><input id="pfPhone" type="tel" maxlength="30" value="${ev('phone')}"></div>
           <div class="field"><label for="pfParent">Parent/guardian</label><input id="pfParent" type="text" maxlength="60" value="${ev('parentName')}"></div>
           <div class="field"><label for="pfParentPhone">Parent phone</label><input id="pfParentPhone" type="tel" maxlength="30" value="${ev('parentPhone')}"></div>
+          ${WRESTLER_LOGINS_ENABLED?`<div class="field full"><label for="pfLogin">Wrestler login (Google email)</label><input id="pfLogin" type="email" autocomplete="off" maxlength="80" placeholder="e.g. student@loganschools.org" value="${escapeHtml(loginsFor(w.id)[0]||'')}"><div class="fhint" style="font-size:11px;color:var(--ink-soft);margin-top:3px">They sign in with this account and see only this profile, view only. Leave blank for no login.</div></div>`:''}
         </div>
         <div class="pedit-actions"><button class="save-cls" id="clsSave">Save profile</button><span class="savedtag" id="clsSaved">Saved ✓</span></div>
       </details></div>`;
@@ -2936,6 +3082,7 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
 
     // Hydration test & minimum weight (coach-only)
     if(canEdit) html+=hydroSection(w, lastWi);
+    else if(meMode) html+=hydroReadOnly(w, lastWi);
 
     // Weight trend
     html+=`<div class="psection-title">Weight trend</div>`;
@@ -2997,16 +3144,20 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
           parentPhone: $('#pfParentPhone').value.trim()
         };
         saveBtn.disabled=true;
+        const loginBefore=loginsFor(wid).join(',');
+        if(WRESTLER_LOGINS_ENABLED && $('#pfLogin') && !(await saveLogin(wid, name, $('#pfLogin').value))){ saveBtn.disabled=false; return; }
+        const loginChanged = WRESTLER_LOGINS_ENABLED && loginsFor(wid).join(',')!==loginBefore;
         try{
           await updateProfile(wid, fields);
           saved.classList.add('show'); setTimeout(()=>saved.classList.remove('show'),1600);
           const ww=roster.find(r=>r.id===wid); if(ww){ Object.assign(ww, fields); updateProfileHeader(ww); }
+          if(loginChanged){ banner(loginsFor(wid).length?`${name} can now sign in with ${loginsFor(wid)[0]}.`:`${name}’s login was removed.`); renderProfile(wid); }
         }
         catch(e){ banner('Could not save the profile. Are you still signed in?',true); }
         finally{ saveBtn.disabled=false; }
       };
       saveBtn.onclick=doSave;
-      ['#pfName','#clsCustom','#pfPhone','#pfParent','#pfParentPhone'].forEach(id=>{ const el=$(id); if(el) el.onkeydown=e=>{ if(e.key==='Enter') doSave(); }; });
+      ['#pfName','#clsCustom','#pfPhone','#pfParent','#pfParentPhone','#pfLogin'].forEach(id=>{ const el=$(id); if(el) el.onkeydown=e=>{ if(e.key==='Enter') doSave(); }; });
     }
   }
 
@@ -3067,13 +3218,13 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
       const rec=readHydroForm();
       if(rec.usg!=null && (rec.usg<1 || rec.usg>1.06)){ banner('Specific gravity should look like 1.018.', true); return; }
       $('#hSave').disabled=true;
-      try{ await fb.setDoc(noteDoc(wid), {hydration:rec}, {merge:true}); hydro[wid]=rec; renderProfile(wid); updateDeltas(); }
-      catch(e){ banner('Could not save the hydration test. Check that the Firestore rules for privateNotes are published.', true); $('#hSave').disabled=false; }
+      try{ await fb.setDoc(hydDoc(wid), rec); hydNew[wid]=rec; delete hydLegacy[wid]; fb.setDoc(noteDoc(wid), {hydration:fb.deleteField()}, {merge:true}).catch(()=>{}); rebuildHydro(); renderProfile(wid); updateDeltas(); }
+      catch(e){ banner('Could not save the hydration test. Check that the Firestore rules include “hydration”.', true); $('#hSave').disabled=false; }
     };
     const clr=$('#hClear');
     if(clr) clr.onclick=async()=>{
       if(!confirm('Clear this wrestler’s hydration test?')) return;
-      try{ await fb.setDoc(noteDoc(wid), {hydration:fb.deleteField()}, {merge:true}); delete hydro[wid]; renderProfile(wid); updateDeltas(); }
+      try{ await fb.deleteDoc(hydDoc(wid)); await fb.setDoc(noteDoc(wid), {hydration:fb.deleteField()}, {merge:true}); delete hydNew[wid]; delete hydLegacy[wid]; rebuildHydro(); renderProfile(wid); updateDeltas(); }
       catch(e){ banner('Could not clear the hydration test.', true); }
     };
   }
@@ -3245,8 +3396,9 @@ function startApp(auth, fdb, fb, coachEmails, weightClasses){
     if(pinBuf!==pinFirst){ pinFirst=''; $('#pinSub').textContent='Pick 4 digits. Coaches enter this to leave Wrestler Mode.'; pinShake('Those didn’t match. Start over.'); return; }
     try{
       const h=await pinHash(pinBuf);
-      await fb.setDoc(settingsDoc(), {kioskPinHash:h}, {merge:true});
-      kioskPinHash=h; renderPinState();
+      await fb.setDoc(kioskDoc(), {pinHash:h}, {merge:true});
+      fb.setDoc(settingsDoc(), {kioskPinHash:fb.deleteField()}, {merge:true}).catch(()=>{});
+      pinCoach=h; pinLegacy=''; refreshPin();
       $('#pinSheet').classList.add('hidden');
       banner('Wrestler Mode PIN saved.');
       if(pinDoneCb) pinDoneCb();
